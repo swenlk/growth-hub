@@ -31,7 +31,7 @@ export default async function AdminProfilePage() {
         text="Profile"
         hint="Your sign-in name and email. Set a new password when you want one."
       />
-      <div className="card mx-auto w-full max-w-md !h-auto">
+      <div className="card !h-auto">
         {account ? (
           <ProfileForm name={account.name} email={account.email} action={changeAdminPasswordAction} />
         ) : (

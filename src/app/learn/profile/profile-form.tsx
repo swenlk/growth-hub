@@ -29,16 +29,18 @@ export function ProfileForm({
 
   return (
     <form ref={formRef} action={formAction} className="space-y-4">
-      <label className="grid gap-2 text-sm font-medium">
-        <span className="flex h-6 items-center">Name</span>
-        <Input value={name} disabled readOnly />
-      </label>
-      <label className="grid gap-2 text-sm font-medium">
-        <span className="flex h-6 items-center">Email</span>
-        <Input type="email" value={email} disabled readOnly />
-      </label>
-      <PasswordField name="newPassword" label="New password" autoComplete="new-password" minLength={8} />
-      <PasswordField name="confirmPassword" label="Confirm password" autoComplete="new-password" minLength={8} />
+      <div className="grid items-start gap-4 lg:grid-cols-2">
+        <label className="grid gap-2 text-sm font-medium">
+          <span className="flex h-6 items-center">Name</span>
+          <Input value={name} disabled readOnly />
+        </label>
+        <label className="grid gap-2 text-sm font-medium">
+          <span className="flex h-6 items-center">Email</span>
+          <Input type="email" value={email} disabled readOnly />
+        </label>
+        <PasswordField name="newPassword" label="New password" autoComplete="new-password" minLength={8} />
+        <PasswordField name="confirmPassword" label="Confirm password" autoComplete="new-password" minLength={8} />
+      </div>
       {state.error ? <p className="text-sm text-destructive">{state.error}</p> : null}
       {state.saved ? <p className="text-sm text-neutral-600 dark:text-neutral-300">Password updated.</p> : null}
       <Button type="submit" disabled={pending}>
