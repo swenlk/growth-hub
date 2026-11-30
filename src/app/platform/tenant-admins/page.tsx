@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
+import Link from "next/link";
+import { Pencil } from "lucide-react";
 
-import { AddTenantAdminDialog } from "@/app/platform/tenant-admins/add-dialog";
-import { EditTenantAdminDialog } from "@/app/platform/tenant-admins/edit-dialog";
 import { ListPager } from "@/components/dashboard/list-pager";
 import { StatusBadge } from "@/components/dashboard/status-badge";
 import { headCell, lastBodyCell } from "@/components/dashboard/table-styles";
@@ -93,10 +93,16 @@ export default async function TenantAdminsPage({
             />
             <Button type="submit">Search</Button>
           </form>
-          <AddTenantAdminDialog
-            organizations={organizations.map((item) => ({ value: item.tenant, label: item.name }))}
-            defaultTenant={organization?.tenant ?? ""}
-          />
+          <Button asChild>
+            <Link
+              href={withListQuery("/platform/tenant-admins/new", {
+                tenant: organization?.tenant ?? "",
+                page: page > 1 ? page : 0,
+              })}
+            >
+              Add admin
+            </Link>
+          </Button>
         </div>
         {adminError ? (
           <p className="text-sm text-destructive">{adminError}</p>
@@ -133,14 +139,18 @@ export default async function TenantAdminsPage({
                     </TableCell>
                     <TableCell className={cell}>
                       <div className="flex justify-center">
-                        <EditTenantAdminDialog
-                          userId={admin.id}
-                          tenant={organization.tenant}
-                          name={admin.name}
-                          email={admin.email}
-                          enabled={admin.enabled}
-                          createdAt={admin.createdAt}
-                        />
+                        <Button asChild size="sm" variant="outline">
+                          <Link
+                            href={withListQuery(`/platform/tenant-admins/${admin.id}/edit`, {
+                              tenant: organization.tenant,
+                              page: page > 1 ? page : 0,
+                            })}
+                            aria-label={`Edit ${admin.name}`}
+                          >
+                            <Pencil className="size-3.5" />
+                            Edit
+                          </Link>
+                        </Button>
                       </div>
                     </TableCell>
                   </TableRow>

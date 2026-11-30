@@ -43,6 +43,7 @@ export async function updateTenantAdminAction(
   }
 
   revalidatePath("/platform/tenant-admins");
+  revalidatePath(`/platform/tenant-admins/${userId}/edit`);
   revalidatePath(`/platform/tenants/${tenant}`);
   return { error: null, saved: true };
 }
@@ -66,6 +67,7 @@ export async function addTenantAdminAction(
   try {
     await requireRole("super_admin");
     const created = await createTenantAdmin(tenant, parsed.data);
+    revalidatePath("/platform/tenant-admins");
     revalidatePath(`/platform/tenants/${tenant}`);
     return { error: null, created: { email: created.email, temporaryPassword: created.temporaryPassword } };
   } catch (error) {

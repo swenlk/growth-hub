@@ -51,10 +51,8 @@ export default async function EditTenantPage({
           page: readPage(query.page),
         })}
       />
-      <div className="flex flex-wrap items-start justify-center gap-4">
-        <div className="card w-full max-w-md !h-auto">
-          <TenantEditForm tenant={tenant.tenant} name={tenant.name} status={tenant.status} action={updateTenantAction} />
-        </div>
+      <div className="card !h-auto">
+        <TenantEditForm tenant={tenant.tenant} name={tenant.name} status={tenant.status} action={updateTenantAction} />
       </div>
     </>
   );

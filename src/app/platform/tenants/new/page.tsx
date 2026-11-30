@@ -18,7 +18,7 @@ export default async function NewTenantPage() {
   return (
     <>
       <DashboardBreadcrumb title="Add organization" text="Tenants" nav="super_admin" backHref="/platform/tenants" />
-      <div className="card mx-auto w-full max-w-md !h-auto">
+      <div className="card !h-auto">
         <TenantCreateForm action={createTenantAction} />
       </div>
     </>

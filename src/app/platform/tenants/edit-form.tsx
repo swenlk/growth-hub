@@ -27,17 +27,17 @@ export function TenantEditForm({
   return (
     <form action={formAction} className="space-y-4">
       <input type="hidden" name="tenant" value={tenant} />
-      <div className="space-y-4">
+      <div className="grid items-start gap-4 lg:grid-cols-3">
         <label className="grid gap-2 text-sm font-medium">
-          Organization name
+          <span className="flex h-6 items-center">Organization name</span>
           <Input name="name" required maxLength={120} defaultValue={name} />
         </label>
         <label className="grid gap-2 text-sm font-medium">
-          Tenant
+          <span className="flex h-6 items-center">Tenant</span>
           <Input value={tenant} disabled readOnly />
         </label>
         <label className="grid gap-2 text-sm font-medium">
-          Status
+          <span className="flex h-6 items-center">Status</span>
           <SearchableSelect
             name="status"
             ariaLabel="Status"
