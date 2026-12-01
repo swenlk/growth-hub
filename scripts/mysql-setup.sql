@@ -1,8 +1,9 @@
--- Run this as a MySQL administrator (root), not as the keycloak user.
--- Replace change-me with the same value as KC_DB_PASSWORD before you run it.
+-- Manual fallback. `docker compose up` creates this database and user from .env.
+-- Run this only when you are not using Compose. IDENTIFIED BY must match KC_DB_PASSWORD.
+-- Run it as a MySQL administrator (root), not as the Keycloak user.
 --
 -- The account is @'%' so the Keycloak container can connect. An account that
--- exists only as 'keycloak'@'localhost' is not enough.
+-- exists only as 'growth-hub'@'localhost' is not enough.
 --
 -- MySQL must accept connections from the Docker network, not only 127.0.0.1.
 -- In my.ini / my.cnf, bind-address should be 0.0.0.0 or *. Restart MySQL

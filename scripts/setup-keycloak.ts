@@ -1,10 +1,15 @@
 /**
  * Idempotent Keycloak bootstrap for the single `growth-hub` realm.
- * Run on the host after Keycloak is healthy:
- *   npm run setup:keycloak
+ *
+ * Host: npm run setup:keycloak
+ * Compose: the web container runs this on every start. Redirect URIs follow
+ * AUTH_URL. HTTPS is required when KC_HOSTNAME is https. Generated secrets are
+ * written back to .env and, in Compose, to the bootstrap file the app reads.
  */
-import { existsSync, readFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 
 import { z } from "zod";
 
@@ -50,26 +55,38 @@ type RoleRep = {
   name: string;
 };
 
+function parseEnv(text: string): Map<string, string> {
+  const values = new Map<string, string>();
+
+  for (const line of text.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const eq = trimmed.indexOf("=");
+    if (eq === -1) continue;
+    const key = trimmed.slice(0, eq).trim();
+    let value = trimmed.slice(eq + 1).trim();
+    if (
+      (value.startsWith('"') && value.endsWith('"')) ||
+      (value.startsWith("'") && value.endsWith("'"))
+    ) {
+      value = value.slice(1, -1);
+    }
+    values.set(key, value);
+  }
+
+  return values;
+}
+
+function readEnvMap(filePath: string): Map<string, string> {
+  if (!existsSync(filePath)) return new Map();
+  return parseEnv(readFileSync(filePath, "utf8"));
+}
+
 function loadEnvFiles() {
   const merged = new Map<string, string>();
 
   for (const filename of [".env", ".env.local"]) {
-    const path = resolve(process.cwd(), filename);
-    if (!existsSync(path)) continue;
-
-    for (const line of readFileSync(path, "utf8").split(/\r?\n/)) {
-      const trimmed = line.trim();
-      if (!trimmed || trimmed.startsWith("#")) continue;
-      const eq = trimmed.indexOf("=");
-      if (eq === -1) continue;
-      const key = trimmed.slice(0, eq).trim();
-      let value = trimmed.slice(eq + 1).trim();
-      if (
-        (value.startsWith('"') && value.endsWith('"')) ||
-        (value.startsWith("'") && value.endsWith("'"))
-      ) {
-        value = value.slice(1, -1);
-      }
+    for (const [key, value] of readEnvMap(resolve(process.cwd(), filename))) {
       merged.set(key, value);
     }
   }
@@ -81,22 +98,146 @@ function loadEnvFiles() {
   }
 }
 
-function adminBaseUrl(): string {
-  if (process.env.KEYCLOAK_URL) {
-    return process.env.KEYCLOAK_URL.replace(/\/$/, "");
-  }
+function stripSlash(value: string): string {
+  return value.replace(/\/$/, "");
+}
 
-  if (process.env.KEYCLOAK_ISSUER) {
-    return new URL(process.env.KEYCLOAK_ISSUER).origin;
+function absoluteUrl(value: string, name: string): URL {
+  try {
+    const url = new URL(value);
+    if (url.protocol !== "http:" && url.protocol !== "https:") {
+      throw new Error("unsupported protocol");
+    }
+    return url;
+  } catch {
+    throw new Error(`${name} must be an absolute http(s) URL`);
   }
+}
+
+function adminBaseUrl(): string {
+  const internal = process.env.KEYCLOAK_URL?.trim() || process.env.KEYCLOAK_INTERNAL_URL?.trim();
+  if (internal) return stripSlash(internal);
+
+  const issuer = process.env.KEYCLOAK_ISSUER?.trim();
+  if (issuer) return absoluteUrl(issuer, "KEYCLOAK_ISSUER").origin;
+
+  const hostname = process.env.KC_HOSTNAME?.trim();
+  if (hostname) return stripSlash(hostname);
 
   return "http://localhost:8090";
+}
+
+function publicOrigin(): string {
+  const hostname = process.env.KC_HOSTNAME?.trim();
+  if (hostname) return absoluteUrl(hostname, "KC_HOSTNAME").origin;
+
+  const issuer = process.env.KEYCLOAK_ISSUER?.trim();
+  if (issuer) return absoluteUrl(issuer, "KEYCLOAK_ISSUER").origin;
+
+  return adminBaseUrl();
+}
+
+function publicIssuer(): string {
+  const configured = process.env.KEYCLOAK_ISSUER?.trim();
+  if (configured) return stripSlash(configured);
+  return `${publicOrigin()}/realms/${REALM}`;
+}
+
+function appOrigin(): string {
+  const raw = process.env.AUTH_URL?.trim() || "http://localhost:3002";
+  return absoluteUrl(raw, "AUTH_URL").origin;
+}
+
+function realmSsl(): "NONE" | "EXTERNAL" {
+  return absoluteUrl(publicOrigin(), "KC_HOSTNAME").protocol === "https:" ? "EXTERNAL" : "NONE";
+}
+
+function resolveAuthSecret(): string {
+  const current = process.env.AUTH_SECRET?.trim() ?? "";
+  if (current) return current;
+
+  const files = [
+    process.env.BOOTSTRAP_ENV_FILE?.trim() ?? "",
+    process.env.ENV_FILE?.trim() ?? "",
+    resolve(process.cwd(), ".env"),
+    resolve(process.cwd(), ".env.local"),
+  ].filter((file) => file.length > 0);
+
+  for (const file of files) {
+    const saved = readEnvMap(file).get("AUTH_SECRET")?.trim() ?? "";
+    if (saved) return saved;
+  }
+
+  return randomBytes(32).toString("base64url");
+}
+
+function formatEnvValue(value: string): string {
+  if (/^[A-Za-z0-9_./:@-]+$/.test(value)) return value;
+  return `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+}
+
+function upsertEnvFile(filePath: string, updates: Record<string, string>) {
+  const original = readFileSync(filePath, "utf8");
+  const newline = original.includes("\r\n") ? "\r\n" : "\n";
+  const lines = original.split(/\r?\n/);
+  const seen = new Set<string>();
+
+  const next = lines.map((line) => {
+    const match = line.match(/^(\s*)([A-Za-z_][A-Za-z0-9_]*)(\s*)=(.*)$/);
+    if (!match) return line;
+    const key = match[2];
+    if (!Object.prototype.hasOwnProperty.call(updates, key)) return line;
+    seen.add(key);
+    return `${match[1]}${key}${match[3]}=${formatEnvValue(updates[key] ?? "")}`;
+  });
+
+  for (const [key, value] of Object.entries(updates)) {
+    if (seen.has(key)) continue;
+    if (next.length > 0 && next[next.length - 1] !== "") next.push("");
+    next.push(`${key}=${formatEnvValue(value)}`);
+  }
+
+  const text = next.join(newline);
+  writeFileSync(filePath, text.endsWith("\n") ? text : `${text}${newline}`);
+}
+
+function envFilesToUpdate(): string[] {
+  const explicit = process.env.ENV_FILE?.trim();
+  if (explicit) return existsSync(explicit) ? [explicit] : [];
+
+  return [".env", ".env.local"]
+    .map((filename) => resolve(process.cwd(), filename))
+    .filter((file) => existsSync(file));
+}
+
+function persistGenerated(updates: Record<string, string>): string[] {
+  const written: string[] = [];
+  const bootstrap = process.env.BOOTSTRAP_ENV_FILE?.trim();
+
+  if (bootstrap) {
+    const lines = Object.entries(updates).map(([key, value]) => `${key}=${value}`);
+    writeFileSync(bootstrap, `${lines.join("\n")}\n`);
+    written.push(bootstrap);
+  }
+
+  for (const file of envFilesToUpdate()) {
+    try {
+      upsertEnvFile(file, updates);
+      written.push(file);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "could not write the file";
+      if (!bootstrap) throw new Error(`Could not update ${file}: ${message}`);
+      console.error(`Could not update ${file}: ${message}`);
+    }
+  }
+
+  return written;
 }
 
 async function waitForKeycloak(baseUrl: string) {
   let lastError = "no response";
 
-  for (let attempt = 1; attempt <= 24; attempt += 1) {
+  for (let attempt = 1; attempt <= 60; attempt += 1) {
     try {
       const response = await fetch(`${baseUrl}/realms/master`);
       if (response.ok) return;
@@ -181,7 +322,7 @@ async function ensureRealm(request: ReturnType<typeof api>) {
   realm.editUsernameAllowed = false;
   realm.bruteForceProtected = true;
   // Dev only. The web container is not localhost from Keycloak's point of view.
-  realm.sslRequired = "NONE";
+  realm.sslRequired = realmSsl();
   realm.loginTheme = "growth-hub";
 
   const updated = await request("PUT", `/admin/realms/${REALM}`, realm);
@@ -374,7 +515,7 @@ async function ensureServiceAccountRoles(request: ReturnType<typeof api>, client
     `/admin/realms/${REALM}/users/${user.id}/role-mappings/clients/${realmManagement.id}`,
     roles,
   );
-  if (!assigned.ok) {
+  if (!assigned.ok && assigned.status !== 409) {
     throw new Error(`Could not grant service account roles: ${await readError(assigned)}`);
   }
 }
@@ -487,10 +628,29 @@ async function ensureFlowExecution(request: ReturnType<typeof api>, flow: string
   }
 }
 
-/** Add Microsoft only when the Entra ID values are present. Email and password sign-in is unchanged. */
+/** Keep Microsoft sign-in aligned with the Entra ID values. Email and password sign-in is unchanged. */
 async function ensureMicrosoftLogin(request: ReturnType<typeof api>) {
   const settings = microsoftSettings();
-  if (!settings) return false;
+  const existing = await request("GET", `/admin/realms/${REALM}/identity-provider/instances/${MICROSOFT_ALIAS}`);
+
+  if (!settings) {
+    if (existing.status === 404) return false;
+    if (!existing.ok) {
+      throw new Error(`Could not read Microsoft sign-in: ${await readError(existing)}`);
+    }
+
+    const current = (await existing.json()) as { enabled?: boolean };
+    if (current.enabled === false) return false;
+
+    const disabled = await request("PUT", `/admin/realms/${REALM}/identity-provider/instances/${MICROSOFT_ALIAS}`, {
+      ...current,
+      enabled: false,
+    });
+    if (!disabled.ok) {
+      throw new Error(`Could not disable Microsoft sign-in: ${await readError(disabled)}`);
+    }
+    return false;
+  }
 
   await ensureMicrosoftBrokerFlow(request);
   await ensureMicrosoftPostFlow(request);
@@ -515,7 +675,6 @@ async function ensureMicrosoftLogin(request: ReturnType<typeof api>) {
     },
   };
 
-  const existing = await request("GET", `/admin/realms/${REALM}/identity-provider/instances/${MICROSOFT_ALIAS}`);
   if (existing.status === 404) {
     const created = await request("POST", `/admin/realms/${REALM}/identity-provider/instances`, desired);
     if (!created.ok) {
@@ -542,6 +701,10 @@ async function ensureMicrosoftLogin(request: ReturnType<typeof api>) {
 async function main() {
   loadEnvFiles();
 
+  if (!process.env.KEYCLOAK_ADMIN_PASSWORD?.trim()) {
+    throw new Error("Set KEYCLOAK_ADMIN_PASSWORD in .env");
+  }
+
   const env = envSchema.parse({
     baseUrl: adminBaseUrl(),
     adminUsername: process.env.KEYCLOAK_ADMIN ?? process.env.KEYCLOAK_ADMIN_USERNAME,
@@ -556,6 +719,7 @@ async function main() {
   await ensureRealmRoles(request);
   await ensureTenantAttribute(request);
 
+  const origin = appOrigin();
   const webClientId = await ensureClient(request, {
     clientId: WEB_CLIENT_ID,
     name: "Growth Hub web",
@@ -567,11 +731,11 @@ async function main() {
     implicitFlowEnabled: false,
     directAccessGrantsEnabled: false,
     serviceAccountsEnabled: false,
-    redirectUris: ["http://localhost:3002/*"],
-    webOrigins: ["http://localhost:3002"],
+    redirectUris: [`${origin}/*`],
+    webOrigins: [origin],
     attributes: {
       "pkce.code.challenge.method": "S256",
-      "post.logout.redirect.uris": "http://localhost:3002/*",
+      "post.logout.redirect.uris": `${origin}/*`,
     },
   });
 
@@ -622,11 +786,38 @@ async function main() {
 
   const webSecret = await clientSecret(request, webClientId);
   const adminSecret = await clientSecret(request, adminClientId);
+  const issuer = publicIssuer();
+  const entraRedirect = `${publicOrigin()}/realms/${REALM}/broker/microsoft/endpoint`;
+  const written = persistGenerated({
+    AUTH_SECRET: resolveAuthSecret(),
+    KEYCLOAK_ISSUER: issuer,
+    KEYCLOAK_CLIENT_ID: WEB_CLIENT_ID,
+    KEYCLOAK_CLIENT_SECRET: webSecret,
+    KEYCLOAK_ADMIN_CLIENT_ID: ADMIN_CLIENT_ID,
+    KEYCLOAK_ADMIN_CLIENT_SECRET: adminSecret,
+  });
+
+  const quiet = process.env.KEYCLOAK_SETUP_QUIET === "1";
+  if (quiet) {
+    console.log(`Keycloak realm ${REALM} is configured for ${origin}.`);
+    if (microsoft) {
+      console.log(`Microsoft sign-in is enabled. Entra redirect URI: ${entraRedirect}`);
+    } else {
+      console.log("Microsoft sign-in is off.");
+    }
+    if (written.length > 0) {
+      console.log(`Saved Keycloak settings to ${written.join(", ")}.`);
+    }
+    return;
+  }
 
   console.log("");
-  console.log("Realm `growth-hub` is ready. Put these values in .env.local:");
-  console.log("");
-  console.log(`KEYCLOAK_ISSUER=${env.baseUrl}/realms/${REALM}`);
+  console.log(`Realm \`${REALM}\` is ready.`);
+  if (written.length > 0) {
+    console.log(`Updated ${written.join(", ")}.`);
+    console.log("");
+  }
+  console.log(`KEYCLOAK_ISSUER=${issuer}`);
   console.log(`KEYCLOAK_CLIENT_ID=${WEB_CLIENT_ID}`);
   console.log(`KEYCLOAK_CLIENT_SECRET=${webSecret}`);
   console.log(`KEYCLOAK_ADMIN_CLIENT_ID=${ADMIN_CLIENT_ID}`);
@@ -634,17 +825,34 @@ async function main() {
   console.log("");
   console.log("On the host, KEYCLOAK_INTERNAL_URL=http://localhost:8090");
   console.log("Inside Compose, the web service sets KEYCLOAK_INTERNAL_URL=http://keycloak:8090");
+  console.log(`Redirect origin: ${origin}`);
   if (microsoft) {
     console.log("");
-    console.log(`Microsoft sign-in is enabled. Entra redirect URI: ${env.baseUrl}/realms/${REALM}/broker/microsoft/endpoint`);
+    console.log(`Microsoft sign-in is enabled. Entra redirect URI: ${entraRedirect}`);
   } else {
     console.log("");
-    console.log("Microsoft sign-in is off until MICROSOFT_ENTRA_TENANT_ID, MICROSOFT_ENTRA_CLIENT_ID, and MICROSOFT_ENTRA_CLIENT_SECRET are set.");
+    console.log(
+      "Microsoft sign-in is off until MICROSOFT_ENTRA_TENANT_ID, MICROSOFT_ENTRA_CLIENT_ID, and MICROSOFT_ENTRA_CLIENT_SECRET are set.",
+    );
   }
 }
 
-main().catch((error: unknown) => {
-  const message = error instanceof Error ? error.message : "Keycloak setup failed";
-  console.error(message);
-  process.exit(1);
-});
+function isDirectRun(): boolean {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  try {
+    if (import.meta.url === pathToFileURL(entry).href) return true;
+  } catch {
+    // argv can be a loader path that is not a file URL.
+  }
+  const normalized = entry.replace(/\\/g, "/");
+  return normalized.endsWith("/setup-keycloak.ts") || normalized.endsWith("/setup-keycloak.mjs");
+}
+
+if (isDirectRun()) {
+  main().catch((error: unknown) => {
+    const message = error instanceof Error ? error.message : "Keycloak setup failed";
+    console.error(message);
+    process.exit(1);
+  });
+}

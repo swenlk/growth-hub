@@ -1,10 +1,34 @@
+# MySQL and MongoDB stay on the host. mysql-init only creates the Keycloak
+# database and user, then exits. The web container applies the Keycloak realm
+# on every start, so later .env edits are picked up by `docker compose up -d`.
+
 services:
+  mysql-init:
+    image: mysql:8.0
+    entrypoint: ["/bin/bash", "/mysql-init.sh"]
+    environment:
+      MYSQL_HOST: ${MYSQL_HOST}
+      MYSQL_PORT: ${MYSQL_PORT}
+      MYSQL_ROOT_USER: ${MYSQL_ROOT_USER}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      KC_DB_URL_DATABASE: ${KC_DB_URL_DATABASE}
+      KC_DB_USERNAME: ${KC_DB_USERNAME}
+      KC_DB_PASSWORD: ${KC_DB_PASSWORD}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./docker/mysql-init.sh:/mysql-init.sh:ro
+    restart: "no"
+
   keycloak:
-    image: quay.io/keycloak/keycloak:26.8.2
+    build: ./keycloak
     command: start
+    depends_on:
+      mysql-init:
+        condition: service_completed_successfully
     environment:
       KC_DB: mysql
-      KC_DB_URL: "jdbc:mysql://host.docker.internal:3306/${KC_DB_URL_DATABASE}?characterEncoding=UTF-8&useSSL=false&allowPublicKeyRetrieval=true"
+      KC_DB_URL: "${KC_DB_URL}"
       KC_DB_USERNAME: ${KC_DB_USERNAME}
       KC_DB_PASSWORD: ${KC_DB_PASSWORD}
       KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN}
@@ -21,7 +45,6 @@ services:
       - "8090:8090"
     volumes:
       - ./keycloak/themes/growth-hub:/opt/keycloak/themes/growth-hub:ro
-      - ./keycloak/providers/skip-update-password/target/skip-update-password-1.0.0.jar:/opt/keycloak/providers/skip-update-password.jar:ro
     healthcheck:
       test:
         [
@@ -34,29 +57,57 @@ services:
       timeout: 5s
       retries: 20
       start_period: 90s
+    restart: unless-stopped
 
   web:
     build: .
+    depends_on:
+      keycloak:
+        condition: service_healthy
     environment:
       MONGODB_URI: mongodb://host.docker.internal:27017/
       MONGODB_DATABASE: ${MONGODB_DATABASE}
       TENANT_DB_PREFIX: ${TENANT_DB_PREFIX:-}
       AUTH_URL: ${AUTH_URL}
-      AUTH_SECRET: ${AUTH_SECRET}
-      KEYCLOAK_ISSUER: ${KEYCLOAK_ISSUER}
+      AUTH_SECRET: ${AUTH_SECRET:-}
+      KEYCLOAK_ISSUER: ${KEYCLOAK_ISSUER:-}
       KEYCLOAK_INTERNAL_URL: http://keycloak:8090
-      KEYCLOAK_CLIENT_ID: ${KEYCLOAK_CLIENT_ID}
-      KEYCLOAK_CLIENT_SECRET: ${KEYCLOAK_CLIENT_SECRET}
-      KEYCLOAK_ADMIN_CLIENT_ID: ${KEYCLOAK_ADMIN_CLIENT_ID}
-      KEYCLOAK_ADMIN_CLIENT_SECRET: ${KEYCLOAK_ADMIN_CLIENT_SECRET}
+      KC_HOSTNAME: ${KC_HOSTNAME:-}
+      KEYCLOAK_CLIENT_ID: ${KEYCLOAK_CLIENT_ID:-}
+      KEYCLOAK_CLIENT_SECRET: ${KEYCLOAK_CLIENT_SECRET:-}
+      KEYCLOAK_ADMIN_CLIENT_ID: ${KEYCLOAK_ADMIN_CLIENT_ID:-}
+      KEYCLOAK_ADMIN_CLIENT_SECRET: ${KEYCLOAK_ADMIN_CLIENT_SECRET:-}
+      KEYCLOAK_ADMIN: ${KEYCLOAK_ADMIN:-}
+      KEYCLOAK_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:-}
+      MICROSOFT_ENTRA_TENANT_ID: ${MICROSOFT_ENTRA_TENANT_ID:-}
+      MICROSOFT_ENTRA_CLIENT_ID: ${MICROSOFT_ENTRA_CLIENT_ID:-}
+      MICROSOFT_ENTRA_CLIENT_SECRET: ${MICROSOFT_ENTRA_CLIENT_SECRET:-}
+      KEYCLOAK_SETUP_QUIET: "1"
+      BOOTSTRAP_ENV_FILE: /bootstrap/keycloak.env
+      ENV_FILE: /config/.env
       MEDIA_DIR: /app/media
       PORT: "3002"
     extra_hosts:
       - "host.docker.internal:host-gateway"
-    depends_on:
-      keycloak:
-        condition: service_healthy
     ports:
       - "3002:3002"
     volumes:
       - ./media:/app/media
+      - ./.env:/config/.env
+      - bootstrap:/bootstrap
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3002/api/health').then(()=>process.exit(0)).catch(()=>process.exit(1))",
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 60s
+    restart: unless-stopped
+
+volumes:
+  bootstrap:

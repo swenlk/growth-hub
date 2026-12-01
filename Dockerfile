@@ -10,6 +10,12 @@ COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 RUN npm run build
 
+FROM node:22-alpine AS keycloak-setup
+WORKDIR /src
+COPY scripts/setup-keycloak.ts ./setup-keycloak.ts
+RUN npm install --no-audit --no-fund zod@3.24.4 esbuild@0.24.2 \
+  && npx esbuild setup-keycloak.ts --bundle --platform=node --format=esm --outfile=/opt/setup-keycloak.mjs
+
 FROM node:22-alpine AS runner
 WORKDIR /app
 ENV NODE_ENV=production
@@ -19,16 +25,12 @@ ENV HOSTNAME=0.0.0.0
 
 RUN apk add --no-cache su-exec \
   && addgroup --system --gid 1001 nodejs \
-  && adduser --system --uid 1001 --ingroup nodejs nextjs \
-  && printf '%s\n' \
-    '#!/bin/sh' \
-    'set -eu' \
-    'mkdir -p /app/media' \
-    'chown -R nextjs:nodejs /app/media' \
-    'exec su-exec nextjs:nodejs "$@"' \
-    > /usr/local/bin/docker-entrypoint.sh \
-  && chmod +x /usr/local/bin/docker-entrypoint.sh
+  && adduser --system --uid 1001 --ingroup nodejs nextjs
 
+COPY docker/web-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+RUN chmod +x /usr/local/bin/docker-entrypoint.sh
+
+COPY --from=keycloak-setup /opt/setup-keycloak.mjs /opt/keycloak-setup/setup-keycloak.mjs
 COPY --from=builder /app/public ./public
 COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
 COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
