@@ -13,8 +13,8 @@ const inter = Inter({
 
 export const metadata: Metadata = {
   title: {
-    default: "Training",
-    template: "%s · Training",
+    default: "Growth Hub",
+    template: "%s | Growth Hub",
   },
   description: "Tenant-based staff training",
   icons: {
